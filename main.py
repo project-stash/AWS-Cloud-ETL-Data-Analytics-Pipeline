@@ -1,81 +1,129 @@
+import os
 import pandas as pd
-from google.cloud import bigquery
-table_id = "your-project-id.dataset_name.table_name"
+import requests
+import boto3
+from datetime import datetime, timezone
 
-def extract(file_path):
-    df = pd.read_csv(file_path)
-    return df
+# AWS Configuration
+bucket_name = "my-python-etl-project-2026"
 
-def transform(df):
-    # Example cleaning
-    df = df.dropna()  # remove nulls
-    
-    # Convert data types
-    df['date'] = pd.to_datetime(df['date'])
-    
-    # Drop rows where SPECIFIC column is null ex
-    df.dropna(subset=["column_name"], inplace=True)
 
-    # Fill nulls with a value ex
-    df["column"].fillna(0, inplace=True)
-    df["column"].fillna("Unknown", inplace=True)
+# EXTRACT
+def extract():
+    url = "https://api.coingecko.com/api/v3/coins/markets"
 
-    # Fill with mean / median / mode
-    df["age"].fillna(df["age"].mean(), inplace=True)
-    df["age"].fillna(df["age"].median(), inplace=True)
-    df["city"].fillna(df["city"].mode()[0], inplace=True)
-    # Example feature
-    df['year'] = df['date'].dt.year
-    
-    # Check duplicates
-    df.duplicated().sum()
+    headers = {
+        "x-cg-demo-api-key": os.environ["COINGECKO_API_KEY"]
+    }
 
-    # Remove duplicates
-    df.drop_duplicates(inplace=True)
+    params = {
+        "vs_currency": "usd",
+        "order": "market_cap_desc",
+        "per_page": 100,
+        "page": 1,
+        "sparkline": "false"
+    }
 
-    # Remove duplicates based on specific columns
-    df.drop_duplicates(subset=["email", "name"], inplace=True)
-    
-    # See distribution /Outlier ex
-    df["salary"].describe()
-
-    # Remove outliers using IQR
-    Q1 = df["salary"].quantile(0.25)
-    Q3 = df["salary"].quantile(0.75)
-    IQR = Q3 - Q1
-
-    df = df[(df["salary"] >= Q1 - 1.5 * IQR) & 
-        (df["salary"] <= Q3 + 1.5 * IQR)]
-    # Keep only valid ages
-    df = df[df["age"] > 0]
-    df = df[df["age"] < 120]
-
-    # Keep rows matching a condition
-    df = df[df["status"].isin(["active", "inactive"])]
-
-    # Drop rows with invalid emails (basic check)
-    df = df[df["email"].str.contains("@", na=False)]
-    return df
-
-def load(df, table_id):
-    client = bigquery.Client()
-
-    job = client.load_table_from_dataframe(
-        df,
-        table_id,
-        job_config=bigquery.LoadJobConfig(
-            write_disposition="WRITE_TRUNCATE"  # overwrite table
-        )
+    response = requests.get(
+        url,
+        headers=headers,
+        params=params,
+        timeout=30
     )
 
-    job.result()
-    print("Loaded to BigQuery")
-    
+    response.raise_for_status()
+
+    df = pd.DataFrame(response.json())
+
+    print(f"Extracted {len(df)} records")
+    return df
+
+
+# TRANSFORM
+def transform(df):
+    columns = [
+        "id",
+        "symbol",
+        "name",
+        "current_price",
+        "market_cap",
+        "total_volume",
+        "price_change_percentage_24h",
+        "last_updated"
+    ]
+
+    df = df[columns].copy()
+
+    # Remove duplicates
+    df.drop_duplicates(subset=["id"], inplace=True)
+
+    # Convert timestamp
+    df["last_updated"] = pd.to_datetime(
+        df["last_updated"],
+        utc=True,
+        errors="coerce"
+    )
+
+    # Convert numeric columns
+    numeric_columns = [
+        "current_price",
+        "market_cap",
+        "total_volume",
+        "price_change_percentage_24h"
+    ]
+
+    for col in numeric_columns:
+        df[col] = pd.to_numeric(
+            df[col],
+            errors="coerce"
+        )
+
+    # Remove rows missing essential data
+    df.dropna(
+        subset=["id", "current_price"],
+        inplace=True
+    )
+
+    # Add extraction timestamp
+    df["extracted_at"] = datetime.now(timezone.utc)
+
+    print(f"Transformed {len(df)} records")
+    return df
+
+
+# LOAD TO AWS S3
+def load(df):
+    timestamp = datetime.now(timezone.utc).strftime(
+        "%Y%m%d_%H%M%S"
+    )
+
+    file_name = f"crypto_{timestamp}.csv"
+
+    # Save DataFrame to CSV
+    df.to_csv(file_name, index=False)
+
+    # Connect to AWS S3
+    s3 = boto3.client(
+        "s3",
+        region_name="us-east-2"
+    )
+
+    # Upload CSV
+    s3.upload_file(
+        file_name,
+        bucket_name,
+        f"raw/{file_name}"
+    )
+
+    print(f"Uploaded {file_name} to AWS S3")
+
+
+# RUN ETL PIPELINE
 def run_pipeline():
-    df = extract("marketing_sales_dataset.csv")
+    df = extract()
     df = transform(df)
-    df.to_csv("output.csv", index=False)
-    load(df, "your-project-id.dataset.table")
+    load(df)
+
 
 if __name__ == "__main__":
     run_pipeline()

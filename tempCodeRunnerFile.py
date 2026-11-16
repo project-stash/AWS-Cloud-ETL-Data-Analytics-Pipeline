@@ -1,0 +1,1 @@
+"x-cg-demo-api-key": os.environ["COINGECKO_API_KEY"]
