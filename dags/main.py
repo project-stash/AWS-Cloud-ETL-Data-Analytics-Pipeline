@@ -125,5 +125,3 @@ def run_pipeline():
     load(df)
 
 
-if __name__ == "__main__":
-    run_pipeline()
